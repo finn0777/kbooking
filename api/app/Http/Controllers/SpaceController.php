@@ -193,4 +193,32 @@ class SpaceController extends Controller
         $spaces = Space::where('area', 'Asokoro')->get();
         return response()->json($spaces);
     }
+    public function nearby(Request $request)
+    {
+        $request->validate([
+            'lat' => 'required|numeric',
+            'lng' => 'required|numeric',
+            'radius' => 'nullable|numeric|min:1',
+        ]);
+
+        $lat = $request->lat;
+        $lng = $request->lng;
+        $radius = $request->radius ?? 50; // Default 50km radius
+
+        // Haversine formula to calculate distance in kilometers
+        $spaces = Space::selectRaw('*, ( 6371 * acos( cos( radians(?) ) *
+                           cos( radians( latitude ) )
+                           * cos( radians( longitude ) - radians(?)
+                           ) + sin( radians(?) ) *
+                           sin( radians( latitude ) ) )
+                         ) AS distance', [$lat, $lng, $lat])
+            ->whereNotNull('latitude')
+            ->whereNotNull('longitude')
+            ->having('distance', '<', $radius)
+            ->orderBy('distance')
+            ->take(20)
+            ->get();
+
+        return response()->json($spaces);
+    }
 }

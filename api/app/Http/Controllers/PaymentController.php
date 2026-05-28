@@ -126,84 +126,181 @@ class PaymentController extends Controller
         }
     }
 
+
+
+
+
+    public function verifyPayment(Request $request)
+    {
+        $request->validate([
+            'reference' => 'required|string',
+            'booking_data' => 'required|array',
+        ]);
+
+        $reference = $request->reference;
+
+        // Verify with Paystack
+        $response = Http::withToken($this->paystackSecretKey)
+            ->get("https://api.paystack.co/transaction/verify/{$reference}")
+            ->json();
+
+        if (!$response['status']) {
+            return response()->json([
+                'error' => 'Payment verification failed'
+            ], 400);
+        }
+
+        $paystackData = $response['data'];
+
+        // Ensure payment succeeded
+        if ($paystackData['status'] !== 'success') {
+            return response()->json([
+                'error' => 'Payment not successful'
+            ], 400);
+        }
+
+        // CREATE BOOKING HERE
+        $bookingData = $request->booking_data;
+
+        $space = Space::findOrFail($bookingData['space_id']);
+
+        $booking = $request->user()->bookings()->create([
+            'space_id' => $space->id,
+            'date' => $bookingData['date'],
+            'start_time' => $bookingData['start_time'],
+            'end_time' => $bookingData['end_time'],
+            'guests' => $bookingData['guests'],
+            'guest_email' => $bookingData['guest_email'],
+            'guest_phone' => $bookingData['guest_phone'],
+            'total_price' => $paystackData['amount'] / 100,
+            'payment_status' => 'paid',
+            'status' => 'upcoming',
+        ]);
+
+        // CREATE TRANSACTION
+        $transaction = Transaction::create([
+            'booking_id' => $booking->id,
+            'user_id' => $request->user()->id,
+            'reference' => $reference,
+            'payment_method' => 'paystack',
+            'amount' => $paystackData['amount'] / 100,
+            'status' => 'completed',
+            'receipt_number' => Transaction::generateReceiptNumber(),
+            'paid_at' => now(),
+            'paystack_response' => $paystackData,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'booking' => $booking,
+            'transaction' => $transaction,
+        ]);
+    }
+
     /**
-     * Verify payment with Paystack and confirm booking
+     * Verify payment with Paystack, update transaction and booking status to paid
      * GET /api/transactions/{reference}/verify
      */
-    public function verifyPayment(Request $request, $reference)
-    {
-        try {
-            $transaction = Transaction::where('reference', $reference)
-                ->where('user_id', $request->user()->id)
-                ->firstOrFail();
+    // public function verifyPayment(Request $request, $reference)
+    // {
+    //     try {
+    //         $transaction = Transaction::where('reference', $reference)
+    //             ->where('user_id', $request->user()->id)
+    //             ->firstOrFail();
 
-            // Verify with Paystack
-            $headers = [
-                'Authorization' => 'Bearer ' . $this->paystackSecretKey,
-            ];
+    //         // Verify with Paystack
+    //         $headers = [
+    //             'Authorization' => 'Bearer ' . $this->paystackSecretKey,
+    //         ];
 
-            $response = Http::withHeaders($headers)
-                ->get("{$this->paystackBaseUrl}/transaction/verify/{$transaction->paystack_response['reference']}")
-                ->json();
+    //         $response = Http::withHeaders($headers)
+    //             ->get("{$this->paystackBaseUrl}/transaction/verify/{$transaction->paystack_response['reference']}")
+    //             ->json();
 
-            if (!$response['status']) {
-                return response()->json(['error' => 'Payment verification failed'], 400);
-            }
+    //         if (!$response['status']) {
+    //             return response()->json(['error' => 'Payment verification failed'], 400);
+    //         }
 
-            $paystackData = $response['data'];
+    //         $paystackData = $response['data'];
 
-            // Check if payment was successful
-            if ($paystackData['status'] !== 'success') {
-                $transaction->update(['status' => 'failed']);
-                return response()->json(['error' => 'Payment not successful'], 400);
-            }
+    //         // Check if payment was successful
+    //         if ($paystackData['status'] !== 'success') {
+    //             $transaction->update(['status' => 'failed']);
+    //             return response()->json(['error' => 'Payment not successful'], 400);
+    //         }
 
-            // Update transaction
-            $transaction->update([
-                'status' => 'completed',
-                'paid_at' => now(),
-                'paystack_response' => $paystackData,
-            ]);
+    //         // Update transaction
+    //         $transaction->update([
+    //             'status' => 'completed',
+    //             'paid_at' => now(),
+    //             'paystack_response' => $paystackData,
+    //         ]);
 
-            // Update booking payment status
-            $booking = $transaction->booking;
-            $booking->update([
-                'payment_status' => 'paid',
-                'transaction_id' => $transaction->id,
-                'status' => 'upcoming', // Booking is now valid
-            ]);
+    //         // Update booking payment status
+    //         $booking = $transaction->booking;
+    //         $booking->update([
+    //             'payment_status' => 'paid',
+    //             'transaction_id' => $transaction->id,
+    //             'status' => 'upcoming', // Booking is now valid
+    //         ]);
 
-            // Send payment confirmation email
-            $this->sendPaymentConfirmationEmail($booking, $transaction);
+    //         // Send payment confirmation email
+    //         $this->sendPaymentConfirmationEmail($booking, $transaction);
 
-            return response()->json([
-                'success' => true,
-                'message' => 'Payment verified and booking confirmed',
-                'booking' => [
-                    'id' => $booking->id,
-                    'payment_status' => $booking->payment_status,
-                    'status' => $booking->status,
-                ],
-                'transaction' => [
-                    'id' => $transaction->id,
-                    'reference' => $transaction->reference,
-                    'receipt_number' => $transaction->receipt_number,
-                    'amount' => $transaction->amount,
-                    'status' => $transaction->status,
-                ]
-            ]);
+    //         return response()->json([
+    //             'success' => true,
+    //             'message' => 'Payment verified and booking confirmed',
+    //             'booking' => [
+    //                 'id' => $booking->id,
+    //                 'payment_status' => $booking->payment_status,
+    //                 'status' => $booking->status,
+    //             ],
+    //             'transaction' => [
+    //                 'id' => $transaction->id,
+    //                 'reference' => $transaction->reference,
+    //                 'receipt_number' => $transaction->receipt_number,
+    //                 'amount' => $transaction->amount,
+    //                 'status' => $transaction->status,
+    //             ]
+    //         ]);
 
-        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $e) {
-            return response()->json(['error' => 'Transaction not found'], 404);
-        } catch (Exception $e) {
-            Log::error('Payment verification error', [
-                'reference' => $reference,
-                'error' => $e->getMessage()
-            ]);
+    //     } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $e) {
+    //         return response()->json(['error' => 'Transaction not found'], 404);
+    //     } catch (Exception $e) {
+    //         Log::error('Payment verification error', [
+    //             'reference' => $reference,
+    //             'error' => $e->getMessage()
+    //         ]);
 
-            return response()->json(['error' => 'Payment verification failed'], 500);
-        }
+    //         return response()->json(['error' => 'Payment verification failed'], 500);
+    //     }
+    // }
+
+
+    // or this 
+
+    public function verifyPayment(Request $request)
+{
+    $reference = $request->reference;
+
+    $response = Http::withToken(env('PAYSTACK_SECRET_KEY'))
+        ->get("https://api.paystack.co/transaction/verify/{$reference}");
+
+    $data = $response->json();
+
+    if ($data['status'] && $data['data']['status'] === 'success') {
+
+        return response()->json([
+            'success' => true,
+            'data' => $data['data']
+        ]);
     }
+
+    return response()->json([
+        'success' => false
+    ], 400);
+}
+
 
     /**
      * Webhook for Paystack payment confirmation

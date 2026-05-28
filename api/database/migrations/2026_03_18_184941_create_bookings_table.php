@@ -16,8 +16,8 @@ return new class extends Migration
             $table->foreignId('user_id')->constrained()->cascadeOnDelete();
             $table->foreignId('space_id')->constrained()->cascadeOnDelete();
             $table->date('date');
-            $table->time('start_time');
-            $table->time('end_time');
+            $table->date('start_time');
+            $table->date('end_time');
             $table->integer('guests');
             $table->decimal('total_price', 8, 2);
             $table->enum('status', ['upcoming', 'completed', 'cancelled'])->default('upcoming');

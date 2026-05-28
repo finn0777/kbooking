@@ -8,7 +8,8 @@ use App\Http\Controllers\BookingController;
 use App\Http\Controllers\PaymentController;
 use App\Http\Controllers\UserController;    
 
-// Health check endpoint
+// Health check endpoint for api and app status
+// For testing api connectivity and status
 Route::get('/health', function () {
     return response()->json(['status' => 'ok']);
 });
@@ -29,6 +30,7 @@ Route::get('/spaces/trending/wuse', [SpaceController::class, 'trendingWuse']);
 Route::get('/spaces/ai/recommended', [SpaceController::class, 'aiRecommended']);
 Route::get('/spaces/ai/search', [SpaceController::class, 'aiSearch']);
 Route::get('/spaces/best/value', [SpaceController::class, 'bestValue']);
+Route::get('/spaces/nearby', [SpaceController::class, 'nearby']);
 
 // User routes - for testing purposes
 Route::get('/users', [UserController::class, 'index']);
@@ -61,4 +63,11 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/transactions', [PaymentController::class, 'getTransactionHistory']);
     Route::get('/transactions/{id}', [PaymentController::class, 'getTransactionDetails']);
     // Route::post('/bookings/{id}/request-refund', [PaymentController::class, 'requestRefund']);
+    Route::get('payment/verify', [PaymentController::class, 'verifyPayment']);
+});
+
+// Admin routes - require authentication and admin role
+Route::middleware(['auth:sanctum', 'is_admin'])->prefix('admin')->group(function () {
+    Route::get('/dashboard', [\App\Http\Controllers\AdminController::class, 'dashboard']);
+    Route::get('/users', [\App\Http\Controllers\AdminController::class, 'allUsers']);
 });

@@ -12,16 +12,18 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        //
+        $middleware->alias([
+            'is_admin' => \App\Http\Middleware\IsAdmin::class,
+        ]);
     })
-    ->withExceptions(function (Exceptions $exceptions): void {
-        $exceptions->respond(function (\Throwable $exception) {
-            // Return JSON for API routes
-            if (request()->is('api/*')) {
-                return response()->json([
-                    'message' => $exception->getMessage(),
-                    'error' => class_basename($exception),
-                ], 500);
-            }
-        });
-    })->create();
+    ->withExceptions(function ($exceptions) {
+
+    $exceptions->render(function (Throwable $e, $request) {
+
+        return response()->json([
+            'message' => $e->getMessage(),
+        ], 500);
+
+    });
+
+})->create();

@@ -7,6 +7,7 @@ use App\Models\Space;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Log;
+use App\Models\Transaction;
 
 class BookingController extends Controller
 {
@@ -49,7 +50,10 @@ class BookingController extends Controller
         return response()->json($booking);
     }
 
-    /**
+
+
+
+        /**
      * Create a new booking (initial creation, before payment)
      * POST /api/bookings
      */
@@ -57,12 +61,16 @@ class BookingController extends Controller
     {
         $validated = $request->validate([
             'space_id' => 'required|exists:spaces,id',
-            'date' => 'required|date|after_or_equal:today',
-            'start_time' => 'required|date_format:H:i',
-            'end_time' => 'required|date_format:H:i|after:start_time',
+            'date' => 'required|date',
+            'start_time' => 'required|date',
+            'end_time' => 'required|date|after:start_time',
             'guests' => 'required|integer|min:1',
             'guest_email' => 'required|email',
-            'guest_phone' => 'required|string',
+            'guest_phone' => 'nullable|string',
+            // Add these new fields
+            'payment_reference' => 'nullable|string',
+            'payment_status' => 'nullable|string|in:pending,paid',
+            'total_amount' => 'nullable|numeric|min:0',
         ]);
 
         $space = Space::findOrFail($validated['space_id']);
@@ -78,12 +86,16 @@ class BookingController extends Controller
         // Calculate price
         $start = \Carbon\Carbon::parse($validated['start_time']);
         $end = \Carbon\Carbon::parse($validated['end_time']);
-        $hours = $start->diffInHours($end);
-        if ($hours < 1) $hours = 1;
+        $nights = $start->diffInDays($end);
+        if ($nights < 1) $nights = 1;
 
-        $totalPrice = $hours * $space->price_per_hour;
+        $nightlyPrice = $space->price_per_night ?? ($space->price_per_year ? round($space->price_per_year / 365) : ($space->price_per_hour * 24));
+        $totalPrice = $validated['total_amount'] ?? ($nights * $nightlyPrice);
 
-        // Create booking in pending payment status
+        // Determine payment status
+        $paymentStatus = $validated['payment_status'] ?? 'pending';
+
+        // Create booking
         $booking = $request->user()->bookings()->create([
             'space_id' => $space->id,
             'date' => $validated['date'],
@@ -91,11 +103,29 @@ class BookingController extends Controller
             'end_time' => $validated['end_time'],
             'guests' => $validated['guests'],
             'total_price' => $totalPrice,
-            'status' => 'pending', // Changed from 'upcoming' to 'pending' until payment
-            'payment_status' => 'pending',
+            'status' => 'upcoming',
+            'payment_status' => $paymentStatus,
             'guest_email' => $validated['guest_email'],
-            'guest_phone' => $validated['guest_phone'],
+            'guest_phone' => $validated['guest_phone'] ?? null,
         ]);
+
+        // Only create transaction if payment_reference is provided
+        if (!empty($validated['payment_reference'])) {
+            $transaction = Transaction::create([
+                'booking_id' => $booking->id,
+                'user_id' => $request->user()->id,
+                'reference' => $validated['payment_reference'],
+                'payment_method' => 'paystack',
+                'amount' => $totalPrice,
+                'subtotal' => $totalPrice,
+                'service_fee' => 0,
+                'tax' => 0,
+                'status' => $paymentStatus === 'paid' ? 'completed' : 'pending',
+                'receipt_number' => Transaction::generateReceiptNumber(),
+                'paid_at' => $paymentStatus === 'paid' ? now() : null,
+                'paystack_response' => null, // Will be updated after verification
+            ]);
+        }
 
         $booking->load('space');
 
@@ -105,6 +135,155 @@ class BookingController extends Controller
         ], 201);
     }
 
+    // /**
+    //  * Create a new booking (initial creation, before payment)
+    //  * POST /api/bookings
+    //  */
+    // public function store(Request $request)
+    // {
+    //     $validated = $request->validate([
+    //         'space_id' => 'required|exists:spaces,id',
+    //         'date' => 'required|date',
+    //         'start_time' => 'required|date',
+    //         'end_time' => 'required|date|after:start_time',
+    //         'guests' => 'required|integer|min:1',
+    //         'guest_email' => 'required|email',
+    //         'guest_phone' => 'nullable|string',
+    //     ]);
+
+    //     $space = Space::findOrFail($validated['space_id']);
+
+    //     // Validate guest count against space capacity
+    //     if ($validated['guests'] > $space->capacity) {
+    //         return response()->json([
+    //             'error' => 'Guest count exceeds space capacity',
+    //             'capacity' => $space->capacity
+    //         ], 400);
+    //     }
+
+    //     // Calculate price
+    //     // Calculate price based on nights
+    //     $start = \Carbon\Carbon::parse($validated['start_time']);
+    //     $end = \Carbon\Carbon::parse($validated['end_time']);
+    //     $nights = $start->diffInDays($end);
+    //     if ($nights < 1) $nights = 1;
+
+    //     $nightlyPrice = $space->price_per_night ?? ($space->price_per_year ? round($space->price_per_year / 365) : ($space->price_per_hour * 24));
+    //     $totalPrice = $nights * $nightlyPrice;
+
+    //     // Create booking in pending or paid payment status depending on paystack response
+    //     $booking = $request->user()->bookings()->create([
+    //         'space_id' => $space->id,
+    //         'date' => $validated['date'],
+    //         'start_time' => $validated['start_time'],
+    //         'end_time' => $validated['end_time'],
+    //         'guests' => $validated['guests'],
+    //         'total_price' => $totalPrice,
+    //         'status' => 'upcoming', // Set to upcoming; payment_status tracks payment
+    //         'payment_status' => 'pending', // pending, paid, failed, cancelled
+    //         'guest_email' => $validated['guest_email'],
+    //         'guest_phone' => $validated['guest_phone'],
+    //     ]);
+
+
+    //     // create transaction record 
+    //     $transaction = Transaction::create([
+    //         'booking_id' => $booking->id,
+    //         'user_id' => $request->user()->id,
+    //         'reference' => $validated['payment_reference'],
+    //         'payment_method' => 'paystack',
+    //         'amount' => $totalPrice,
+    //         'subtotal' => $totalPrice,
+    //         'service_fee' => 0,
+    //         'tax' => 0,
+    //         'status' => 'completed',
+    //         'receipt_number' => Transaction::generateReceiptNumber(),
+    //         'paid_at' => now(),
+    //         'paystack_response' => $paystackResponse,
+    //     ]); 
+
+
+    //     $booking->load('space');
+
+    //     // send email or notification to user with booking details
+
+    //     return response()->json([
+    //         'message' => 'Booking created. Please proceed to payment.',
+    //         'booking' => $booking
+    //     ], 201);
+    // }
+
+
+
+    public function verifyPayment(Request $request)
+    {
+        $request->validate([
+            'reference' => 'required|string',
+            'booking_data' => 'required|array',
+        ]);
+
+        $reference = $request->reference;
+
+        // Verify with Paystack
+        $response = Http::withToken($this->paystackSecretKey)
+            ->get("https://api.paystack.co/transaction/verify/{$reference}")
+            ->json();
+
+        if (!$response['status']) {
+            return response()->json([
+                'error' => 'Payment verification failed'
+            ], 400);
+        }
+
+        $paystackData = $response['data'];
+
+        // Ensure payment succeeded
+        if ($paystackData['status'] !== 'success') {
+            return response()->json([
+                'error' => 'Payment not successful'
+            ], 400);
+        }
+
+        // CREATE BOOKING HERE
+        $bookingData = $request->booking_data;
+
+        $space = Space::findOrFail($bookingData['space_id']);
+
+        $booking = $request->user()->bookings()->create([
+            'space_id' => $space->id,
+            'date' => $bookingData['date'],
+            'start_time' => $bookingData['start_time'],
+            'end_time' => $bookingData['end_time'],
+            'guests' => $bookingData['guests'],
+            'guest_email' => $bookingData['guest_email'],
+            'guest_phone' => $bookingData['guest_phone'],
+            'total_price' => $paystackData['amount'] / 100,
+            'payment_status' => 'paid',
+            'status' => 'upcoming',
+        ]);
+
+        // CREATE TRANSACTION
+        $transaction = Transaction::create([
+            'booking_id' => $booking->id,
+            'user_id' => $request->user()->id,
+            'reference' => $reference,
+            'payment_method' => 'paystack',
+            'amount' => $paystackData['amount'] / 100,
+            'status' => 'completed',
+            'receipt_number' => Transaction::generateReceiptNumber(),
+            'paid_at' => now(),
+            'paystack_response' => $paystackData,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'booking' => $booking,
+            'transaction' => $transaction,
+        ]);
+    }
+
+
+    // Verify Payment then update booking status to paid
     /**
      * Update booking details (before payment only)
      * PUT /api/bookings/{id}
@@ -141,10 +320,12 @@ class BookingController extends Controller
         if (isset($validated['start_time']) || isset($validated['end_time'])) {
             $start = \Carbon\Carbon::parse($validated['start_time'] ?? $booking->start_time);
             $end = \Carbon\Carbon::parse($validated['end_time'] ?? $booking->end_time);
-            $hours = $start->diffInHours($end);
-            if ($hours < 1) $hours = 1;
+            $nights = $start->diffInDays($end);
+            if ($nights < 1) $nights = 1;
 
-            $validated['total_price'] = $hours * $booking->space->price_per_hour;
+            $space = $booking->space;
+            $nightlyPrice = $space->price_per_night ?? ($space->price_per_year ? round($space->price_per_year / 365) : ($space->price_per_hour * 24));
+            $validated['total_price'] = $nights * $nightlyPrice;
         }
 
         $booking->update($validated);
